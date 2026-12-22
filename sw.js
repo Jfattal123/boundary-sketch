@@ -1,7 +1,7 @@
 /* Opens the app from the phone's own copy, so it works with no signal.
    build.sh writes the version into V. A new version is fetched and kept beside the old one. The old one stays in use until
    the person taps Update on the job list, so an update can't change the app part-way through a job. */
-const V='boundary-2.3 (584a898)',F=['./','index.html','manifest.webmanifest','icon.png'],META='bs-meta',P='/__now';
+const V='boundary-2.4 (ce68738)',F=['./','index.html','manifest.webmanifest','icon.png'],META='bs-meta',P='/__now';
 const now=async()=>{const r=await(await caches.open(META)).match(P);return r?r.text():null};
 const use=async v=>(await caches.open(META)).put(P,new Response(v));
 addEventListener('install',e=>e.waitUntil((async()=>{

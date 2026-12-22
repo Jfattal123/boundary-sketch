@@ -55,7 +55,7 @@ button.lnk{display:inline;min-height:0;padding:8px 0;margin:-8px 0;background:no
 <nav id="nav"><button data-step="draw">Draw</button><button data-step="measure">Measure</button><button data-step="notes">Notes</button><button data-step="finish">Finish</button></nav>
 </div><div id="veil" hidden><div id="sheet" role="dialog" aria-modal="true"></div></div>
 <input id="cam" type="file" accept="image/*" hidden><input id="rest" type="file" accept=".json,application/json" hidden>
-<script>self.PWA=1;self.VER="2.3 (584a898)"</script><script>
+<script>self.PWA=1;self.VER="2.4 (ce68738)"</script><script>
 /* ===== Core: geometry, plan, PDF and DXF. No screen code in here. ===== */
 const TOL=0.02;                       // 20 mm: readings may always disagree by this much before we say so
 const SIG=.003;                       // 3 mm: typical error taken for one laser or tape reading. An estimate is taken as 100 times worse
@@ -156,7 +156,7 @@ function basis(rows){                 // which readings add something new
   const B=[];
   const left=r=>{const x=Float64Array.from(r);let n0=0;for(const q of x)n0+=q*q;n0=Math.sqrt(n0)||1e-12;
     for(let pass=0;pass<2;pass++)for(const b of B){let d=0;for(let i=0;i<x.length;i++)d+=x[i]*b[i];if(d)for(let i=0;i<x.length;i++)x[i]-=d*b[i]}
-    let n1=0;for(const q of x)n1+=q*q;n1=Math.sqrt(n1);return{x,n1,f:n1/n0}};
+    let n1=0;for(const q of x)n1+=q*q;n1=Math.sqrt(n1);return{x,n1,f:n0<1e-3?0:n1/n0}};
   const add=r=>{const l=left(r);if(l.f<.03)return false;B.push(l.x.map(q=>q/l.n1));return true};
   rows.forEach(add);
   return{B,left,add};
@@ -267,32 +267,54 @@ const openEnds=job=>{const n={},add=(a,b)=>{n[a]=(n[a]||0)+1;n[b]=(n[b]||0)+1};f
 /* Ends that stop just short of another corner or wall, as if meant to join it. A boundary that simply stops is nothing to mention. */
 function nearMiss(job,A){
   const P=A.P,ids=job.pts.map(p=>p.id),ext=Math.max(0,...ids.flatMap(a=>ids.map(b=>D(P,a,b)))),out=[],by=(a,b)=>job.lines.some(l=>pk(l.a,l.b)===pk(a,b));
-  for(const e of openEnds(job)){let best=ext*.08,hit=null;for(const l of job.lines){if(l.a===e||l.b===e||l.tape)continue;const a=P[l.a],b=P[l.b],q=P[e],dx=b.x-a.x,dy=b.y-a.y,f=Math.max(0,Math.min(1,((q.x-a.x)*dx+(q.y-a.y)*dy)/(dx*dx+dy*dy||1))),d=Math.hypot(q.x-a.x-f*dx,q.y-a.y-f*dy),n=f<.5?l.a:l.b;if(d<best&&!by(e,l.a)&&!by(e,l.b)){best=d;hit=f<.02||f>.98?n:l}}
+  for(const e of openEnds(job)){let best=A.dof||!A.M.length?ext*.08:.05,hit=null;      // once the shape is fixed, a gap that size is a real onefor(const l of job.lines){if(l.a===e||l.b===e||l.tape)continue;const a=P[l.a],b=P[l.b],q=P[e],dx=b.x-a.x,dy=b.y-a.y,f=Math.max(0,Math.min(1,((q.x-a.x)*dx+(q.y-a.y)*dy)/(dx*dx+dy*dy||1))),d=Math.hypot(q.x-a.x-f*dx,q.y-a.y-f*dy),n=f<.5?l.a:l.b;if(d<best&&!by(e,l.a)&&!by(e,l.b)){best=d;hit=f<.02||f>.98?n:l}}
     if(hit&&!out.some(o=>o[0]===hit&&o[1]===e))out.push([e,hit])}
   return out}
-/* A run of lines that is nearly straight. Corner-to-corner readings can't show small bends, so it is better measured out from one straight line
-   between its ends. Gives {a,b,ids}, ids being the corners between, in order from a. dev: how far they stray, as a share of the length. */
-function nearStraight(job,A,most=.12){
-  const nb={};for(const l of job.lines){if(offs(job,l)||l.tape)continue;(nb[l.a]=nb[l.a]||[]).push(l.b);(nb[l.b]=nb[l.b]||[]).push(l.a)}
-  const mid=i=>nb[i].length===2&&!byId(job.pts,i).on,done=new Set;
-  for(const p of job.pts){if(!nb[p.id]||mid(p.id)||p.on&&p.on.along!=null)continue;
-    for(const n of nb[p.id]){const ids=[];let was=p.id,at=n;while(mid(at)&&!ids.includes(at)){ids.push(at);const x=nb[at].find(i=>i!==was);was=at;at=x}
-      if(!ids.length||at===p.id||byId(job.pts,at).on?.along!=null)continue;const k=pk(p.id,at);if(done.has(k)||onBase(job,p.id,at).length)continue;done.add(k);
-      const a=A.P[p.id],b=A.P[at],L=D(A.P,p.id,at);if(L<1e-6)continue;let last=0,dev=0,ok=true;for(const i of ids){const q=A.P[i],al=((q.x-a.x)*(b.x-a.x)+(q.y-a.y)*(b.y-a.y))/L,o=Math.abs((q.y-a.y)*(b.x-a.x)-(q.x-a.x)*(b.y-a.y))/L;if(al<=last)ok=false;last=al;dev=Math.max(dev,o/L)}
-      if(ok&&last<L&&dev<=most)return{a:p.id,b:at,ids,dev,k}}}
-  return null}
-const bendBy=w=>w.err>.5?'well':`up to ${Math.ceil(w.err*100)*10} mm`;
-/* A run that is nearly straight but was measured corner to corner: how far out its bends could be (two standard deviations), if over 20 mm */
-function weakBend(job,A){
-  if(A.dof||!A.quad)return null;const r=nearStraight(job,A,.3);if(!r||[r.a,r.b,...r.ids].some(i=>byId(job.pts,i).on))return null;const a=A.P[r.a],b=A.P[r.b],L=D(A.P,r.a,r.b),nx=-(b.y-a.y)/L,ny=(b.x-a.x)/L;let w=0;
-  for(const i of r.ids){const q=A.P[i],f=((q.x-a.x)*(b.x-a.x)+(q.y-a.y)*(b.y-a.y))/L/L,v=new Float64Array(A.vars.length);for(const[z,s]of[[i,1],[r.a,f-1],[r.b,-f]]){v[A.idx[z]]+=s*nx;v[A.idx[z]+1]+=s*ny}w=Math.max(w,2*SIG*Math.sqrt(A.quad(v,v)))}
-  return w>.02?{...r,err:w}:null}
+/* ---- How well can each corner be placed? Corners nearly in line are barely fixed by corner-to-corner lengths: one can shift sideways, or even flip
+   to the other side, and hardly change them. Measuring along a straight line and out from it has no such weakness.
+   weak(job,A)      with the readings taken: {a,b,ids,err,k}, the corners that could be more than 40 mm out of place, seen from the line a-b, or null
+   weak(job,A,true) with every corner-to-corner reading there could be: which corners will be weak however many of those are taken */
+const WEAK=.04;
+function weak(job,A,all){
+  if(job.pts.length<3||!all&&(A.dof||!A.quad||!A.M.length))return null;
+  const P=A.P,free=job.pts.filter(p=>!p.on),byl=job.pts.filter(p=>!p.on||p.on.c||p.on.along==null);if(!free.length)return null;
+  const jb=A.used||job,{J}=posJac(jb,A.vars,A.idx),n=A.vars.length;let sc=1;const N=Array.from({length:n},()=>new Float64Array(n)),addR=(a,b,w)=>{const r=rowOf(P,J,a,b,n);for(let x=0;x<n;x++)if(r[x])for(let y=0;y<n;y++)N[x][y]+=w*r[x]*r[y]};for(let i=0;i<n;i++)N[i][i]=1e-9;
+  if(all){                              // before anything is measured the sketch has no size, so take it as 15 m across
+    if(!A.M.length)sc=15/Math.max(...job.pts.flatMap(p=>job.pts.map(q=>D(P,p.id,q.id))),1e-6);
+    for(let i=0;i<job.pts.length;i++)for(let j=i+1;j<job.pts.length;j++)addR(job.pts[i].id,job.pts[j].id,1)}
+  else for(const m of A.M)if(!m.over)addR(m.a,m.b,m.w**2);      // not A.quad, which was worked out before the drawing was turned to match the sketch
+  const I=inverse(N),quad=(r,t)=>{let q=0;for(let i=0;i<n;i++)if(r[i]){let c=0;for(let j=0;j<n;j++)c+=I[i][j]*t[j];q+=r[i]*c}return q};
+  // lines to measure from: each line drawn, and the two ends of each run of lines
+  const nb={},seen=new Set,bs=[],can=i=>byl.some(p=>p.id===i),put=(a,b)=>{const k=pk(a,b);if(a!==b&&can(a)&&can(b)&&!seen.has(k)){seen.add(k);bs.push([a,b])}};
+  for(const l of job.lines){if(offs(job,l))continue;put(l.a,l.b);(nb[l.a]=nb[l.a]||[]).push(l.b);(nb[l.b]=nb[l.b]||[]).push(l.a)}
+  for(const e of Object.keys(nb))if(nb[e].length!==2)for(const s of nb[e]){let was=e,at=s,g=0;while(nb[at].length===2&&g++<99){const x=nb[at].find(i=>i!==was);was=at;at=x}put(e,at)}
+  const needs=i=>{const q=byId(job.pts,i),o=new Set([i]);if(q.on)for(const z of[q.on.a,q.on.b])for(const w of needs(z))o.add(w);return o};
+  let best=null;
+  for(const[a,b]of bs){const L=D(P,a,b);if(L*sc<.5)continue;const ux=(P[b].x-P[a].x)/L,uy=(P[b].y-P[a].y)/L,skip=new Set([...needs(a),...needs(b)]),ids=[];let err=0;
+    for(const p of free){if(skip.has(p.id))continue;const dx=P[p.id].x-P[a].x,dy=P[p.id].y-P[a].y,s=dx*ux+dy*uy,o=dy*ux-dx*uy;if(Math.abs(o)>.3*L||s<-.2*L||s>1.2*L)continue;
+      const r1=new Float64Array(n),r2=new Float64Array(n);for(let k=0;k<n;k++){const t=(-uy*(J[b][0][k]-J[a][0][k])+ux*(J[b][1][k]-J[a][1][k]))/L,x=J[p.id][0][k]-J[a][0][k],y=J[p.id][1][k]-J[a][1][k];r1[k]=ux*x+uy*y+o*t;r2[k]=-uy*x+ux*y-s*t}
+      const v1=quad(r1,r1),v2=quad(r2,r2),c=quad(r1,r2),e=2*SIG*Math.sqrt(Math.max(0,(v1+v2)/2+Math.hypot((v1-v2)/2,c)));
+      if(e>WEAK){ids.push([s,p.id]);err=Math.max(err,e)}}
+    const g=ids.length*1e3+L;if(ids.length&&(!best||g>best.g))best={a,b,ids:ids.sort((x,y)=>x[0]-y[0]).map(q=>q[1]),err,k:pk(a,b),g}}
+  return best}
+/* A run of corners drawn alongside a separate line, such as a fence beside a claimed boundary. What matters there is the gap, which is best measured
+   out from the line. People draw such gaps far wider than they are, so go by the layout, not by how close they look. */
+function beside(job,A){
+  if(job.pts.some(p=>p.on)||job.pts.length<4)return null;
+  const n={};for(const p of job.pts)n[p.id]=p.id;const root=i=>n[i]===i?i:n[i]=root(n[i]),deg={};for(const l of job.lines){n[root(l.a)]=root(l.b);deg[l.a]=(deg[l.a]||0)+1;deg[l.b]=(deg[l.b]||0)+1}
+  const gs={};for(const p of job.pts)(gs[root(p.id)]=gs[root(p.id)]||[]).push(p.id);let best=null;
+  for(const l of job.lines){if(l.tape)continue;const a=A.P[l.a],b=A.P[l.b],L=D(A.P,l.a,l.b);if(L<1e-6)continue;
+    for(const g of Object.values(gs)){if(g.includes(l.a)||g.length<2)continue;const q=g.map(i=>{const x=A.P[i].x-a.x,y=A.P[i].y-a.y;return{i,s:(x*(b.x-a.x)+y*(b.y-a.y))/L,o:(y*(b.x-a.x)-x*(b.y-a.y))/L}}).sort((x,y)=>x.s-y.s),s=q.map(z=>z.s),o=q.map(z=>z.o);
+      if(Math.max(...o.map(Math.abs))>.35*L||Math.max(...o)-Math.min(...o)>.15*L||s[0]<-.2*L||s[s.length-1]>1.2*L||s[s.length-1]-s[0]<.5*L)continue;
+      if(!best||L>best.L)best={a:l.a,b:l.b,ids:q.map(z=>z.i),L,k:pk(l.a,l.b),beside:1}}}
+  return best}
+const byHow=w=>w.err>1?'well':`up to ${Math.ceil(w.err*100)*10} mm`;
 /* Once every corner has its two figures, they become points measured from the line a to b */
 function fixRun(job){
   const r=job.run,ids=new Set(r.ids);for(const p of job.pts)if(ids.has(p.id)){const g=r.got[p.id];delete p.sx;delete p.sy;p.on={a:r.a,b:r.b,along:g.along,out:g.out,how:g.how,ah:g.ah,oh:g.oh,t:g.t,...(!p.on||p.on.c?{c:1}:{})}}
   const pts=[],put=p=>{if(!p||pts.includes(p))return;if(p.on){put(byId(job.pts,p.on.a));put(byId(job.pts,p.on.b))}pts.push(p)};job.pts.forEach(put);job.pts=pts;delete job.run}
 /* Points typed beyond the end of the wall they are on */
-const past=(job,A)=>job.pts.filter(p=>{if(!p.on||!A.P[p.id])return false;const L=D(A.P,p.on.a,p.on.b);if(!job.meas[pk(p.on.a,p.on.b)]&&!A.fixed(p.on.a,p.on.b))return false;const al=p.on.along==null?A.vars[A.idx[p.id]]*L:p.on.along;return al>L+Math.max(TOL,A.spread(p.on.a,p.on.b))||al<-TOL});
+const past=(job,A)=>job.pts.filter(p=>{if(!p.on||p.on.c||!A.P[p.id])return false;const L=D(A.P,p.on.a,p.on.b);if(!job.meas[pk(p.on.a,p.on.b)]&&!A.fixed(p.on.a,p.on.b))return false;const al=p.on.along==null?A.vars[A.idx[p.id]]*L:p.on.along;return al>L+Math.max(TOL,A.spread(p.on.a,p.on.b))||al<-TOL});
 /* Would every wall reading fit the sketch far better one wall along? */
 function turned(job){
   const o=loop(job);if(!o||o.length<4)return false;const m=o.map((a,i)=>job.meas[pk(a,o[(i+1)%o.length])]);if(m.some(x=>!x))return false;
@@ -334,7 +356,8 @@ function warnings(job,A){
   const c=conflicts(job,A);if(c.length)o.push('Readings don’t fit together, so lines may not match their figures: '+c.map(m=>nm(m)+' '+fmt(m.v,m.how)).join(', '));
   if(!A.dof&&A.dofM)o.push('Shape worked out using estimates');
   if(!A.dof&&!c.length&&job.pts.length>2){if(!A.extra&&!A.dofM&&A.M.some(m=>!m.twice&&!m.over))o.push('Each length was measured once, with no spare reading to check them');else if(A.loose.length)o.push(A.loose.map(nm).join(', ')+': measured once, not checked by another reading')}
-  const wb=weakBend(job,A);if(wb&&!c.length)o.push(`Bends between ${byId(job.pts,wb.a).l} and ${byId(job.pts,wb.b).l} could be ${bendBy(wb)} out: measured corner to corner, not from a straight line`);
+  const wk=c.length?null:weak(job,A);if(wk)o.push(`${wk.ids.map(i=>byId(job.pts,i).l).join(', ')} could be ${byHow(wk)} out of place: nearly in line, and measured only corner to corner`);
+  const of=job.pts.filter(p=>p.on&&p.on.along!=null);if(of.length)o.push('Distances out from a straight line were each measured once');
   const x=crossings(job,A);for(const sk of[false,true]){const y=x.filter(c=>c[2]===sk);if(y.length)o.push((sk?'The outline crosses itself':'Lines cross that did not cross in the sketch')+', so the shape may be wrong: '+y.map(([l,m])=>nm(l)+' and '+nm(m)).join('; '))}
   if(A.alt)o.push('Two different shapes fit these readings. The one nearer the sketch is drawn');else if(A.near)o.push('Another shape also fits these readings. The one nearer the sketch is drawn');
   for(const p of adrift(job,A))o.push(`${p.l} is drawn on the straight line ${byId(job.pts,p.on.a).l} to ${byId(job.pts,p.on.b).l}, not on the bowed wall`);
@@ -354,7 +377,7 @@ function nextMeasure(job,A,spare){
   const got=(a,b)=>job.meas[pk(a,b)]||job.skip[pk(a,b)];
   for(const l of job.lines){if(got(l.a,l.b))continue;
     const pa=byId(job.pts,l.a),pb=byId(job.pts,l.b);
-    if(offs(job,l)||pa.on&&pb.on&&pa.on.along!=null&&pb.on.along!=null)continue;   // offset runs are already known
+    if(offs(job,l)||known2(job,l)||pa.on&&pb.on&&pa.on.along!=null&&pb.on.along!=null)continue;   // offset runs are already known
     return{a:l.a,b:l.b,kind:'line',line:l.id}}
   for(const p of job.pts)if(p.on&&p.on.along==null&&!got(p.on.a,p.id)&&!A.fixed(p.on.a,p.id))return{a:p.on.a,b:p.id,kind:'along'};
   if(job.pts.length<3)return null;
@@ -416,19 +439,19 @@ function lineLabel(job,A,l){
   const m=job.meas[pk(l.a,l.b)];
   if(m&&!A.over.some(o=>o.k===pk(l.a,l.b)))return fmt(m.v,m.how)+(m.how==='est'?' est.':'');      // a guess the readings have replaced isn't printed on the line
   const d=D(A.P,l.a,l.b);
-  if(offs(job,l))return d.toFixed(3)+' calc.';      // shown only for a boundary measured from a straight line: see cut()
+  if(offs(job,l))return d.toFixed(3)+' calc.';
   return A.fixed(l.a,l.b)?approx(d,A.spread(l.a,l.b))+(A.measured(l.a,l.b)?' calc.':' est.'):'not measured';
 }
 /* Part of a bowed wall: between two offset points on one base line, or from one of them to the end of that line */
-const offs=(job,l)=>{const a=byId(job.pts,l.a),b=byId(job.pts,l.b),k=p=>p.on&&p.on.along!=null;if(!a||!b)return false;
+const offs=(job,l)=>{const a=byId(job.pts,l.a),b=byId(job.pts,l.b),k=p=>p.on&&p.on.along!=null&&!p.on.c;if(!a||!b)return false;
   return k(a)&&k(b)&&pk(a.on.a,a.on.b)===pk(b.on.a,b.on.b)||!!k(a)&&(b.id===a.on.a||b.id===a.on.b)||!!k(b)&&(a.id===b.on.a||a.id===b.on.b)};
-/* A stretch of a bowed wall, whose own length isn't worth showing. Between corners measured out from a straight line, it is */
-const cut=(job,l)=>offs(job,l)&&!byId(job.pts,l.a).on?.c&&!byId(job.pts,l.b).on?.c;
-const onBase=(job,a,b)=>job.pts.filter(p=>p.on&&p.on.along!=null&&pk(p.on.a,p.on.b)===pk(a,b));
+/* A line whose two ends are both known from offsets to the same straight line, so it needs no reading of its own */
+const known2=(job,l)=>{const a=byId(job.pts,l.a),b=byId(job.pts,l.b),on=[a,b].find(p=>p&&p.on&&p.on.c);if(!on)return false;const k=pk(on.on.a,on.on.b);return[a,b].every(p=>p.id===on.on.a||p.id===on.on.b||p.on&&p.on.c&&pk(p.on.a,p.on.b)===k)};
+const onBase=(job,a,b)=>job.pts.filter(p=>p.on&&p.on.along!=null&&!p.on.c&&pk(p.on.a,p.on.b)===pk(a,b));
 /* The walls that have offsets. Each gives its corners and its points in order from the first corner, whichever end they were measured from.
    Points at the same distance (a pier) keep the order they were taken in, walking from the end they were measured from. */
 function runs(job,A){
-  const m=new Map;job.pts.forEach((p,i)=>{if(!p.on||p.on.along==null)return;const k=pk(p.on.a,p.on.b);if(!m.has(k)){const L=A?D(A.P,p.on.a,p.on.b):job.meas[k]?.v||1e4;m.set(k,{k,a:p.on.a,b:p.on.b,L,pts:[]})}
+  const m=new Map;job.pts.forEach((p,i)=>{if(!p.on||p.on.along==null||p.on.c)return;const k=pk(p.on.a,p.on.b);if(!m.has(k)){const L=A?D(A.P,p.on.a,p.on.b):job.meas[k]?.v||1e4;m.set(k,{k,a:p.on.a,b:p.on.b,L,pts:[]})}
     const g=m.get(k),back=p.on.a!==g.a;g.pts.push({id:p.id,at:back?g.L-p.on.along:p.on.along,back,t:p.on.t||0,i})});
   for(const g of m.values())g.pts.sort((x,y)=>x.at-y.at||x.back-y.back||(x.t&&y.t&&x.t-y.t||x.i-y.i)*(x.back?-1:1));return[...m.values()];
 }
@@ -484,8 +507,8 @@ function hit(p,q){for(const[u,v]of[[p.c,p.s],[-p.s,p.c],[q.c,q.s],[-q.s,q.c]]){c
 const segBox=(a,b,w=.3)=>box((a.x+b.x)/2,(a.y+b.y)/2,Math.hypot(b.x-a.x,b.y-a.y),w,Math.atan2(b.y-a.y,b.x-a.x)),tw0=(t,s)=>[...t].reduce((n,c)=>n+(".,:;|!'’ ijl".includes(c)?.28:'ftrI()-/'.includes(c)?.34:'mwMW@%—'.includes(c)?.92:c>='A'&&c<='Z'||c>'\u00bf'?.73:.565),0)*s;
 function figures(job,A,Q,o){
   const lines=drawnLines(job,A),show=lines.filter(l=>!l.tape),out=[],want=[],used=[];let cx=0,cy=0;for(const p of job.pts){cx+=Q[p.id].x/job.pts.length;cy+=Q[p.id].y/job.pts.length}
-  const walls=show.map(l=>({k:pk(l.a,l.b),b:segBox(Q[l.a],Q[l.b])})),known=new Set([...job.lines.filter(l=>!cut(job,l)),...lines].map(l=>pk(l.a,l.b))),len=(a,b)=>Math.hypot(Q[a].x-Q[b].x,Q[a].y-Q[b].y);
-  for(const l of show)if(!cut(job,l)||job.meas[pk(l.a,l.b)])want.push({k:pk(l.a,l.b),a:Q[l.a],b:Q[l.b],str:lineLabel(job,A,l),L:len(l.a,l.b),s:2.8,c:'#111111',kind:'dim'});
+  const walls=show.map(l=>({k:pk(l.a,l.b),b:segBox(Q[l.a],Q[l.b])})),known=new Set([...job.lines.filter(l=>!offs(job,l)),...lines].map(l=>pk(l.a,l.b))),len=(a,b)=>Math.hypot(Q[a].x-Q[b].x,Q[a].y-Q[b].y);
+  for(const l of show)if(!offs(job,l)||job.meas[pk(l.a,l.b)])want.push({k:pk(l.a,l.b),a:Q[l.a],b:Q[l.b],str:lineLabel(job,A,l),L:len(l.a,l.b),s:2.8,c:'#111111',kind:'dim'});
   for(const m of A.M){if(known.has(m.k))continue;const pa=byId(job.pts,m.a),pb=byId(job.pts,m.b),along=pa.on&&(pa.on.a===m.b||pa.on.b===m.b)&&!pa.on.out||pb.on&&(pb.on.a===m.a||pb.on.b===m.a)&&!pb.on.out;
     if(along||o.ties)want.push({k:m.k,a:Q[m.a],b:Q[m.b],str:fmt(m.v,m.how)+(m.how==='est'?' est.':''),L:len(m.a,m.b)-1e4,s:2.8,c:along?'#111111':'#777777',flip:along,kind:along?'dim':'tie'})}
   for(const t of o.taken||[])used.push(t);
@@ -684,6 +707,7 @@ function moveOne(job,A,id,to){
   const{idx,v}=sketch(job);if(p.on)v[idx[id]]=want.f;else{v[idx[id]]=want.x;v[idx[id]+1]=want.y}
   const P=positions(job,v,idx);
   for(const m of M)if(Math.abs(D(P,m.a,m.b)-D(A.P,m.a,m.b))>.0005)return null;      // something on this corner's wall was measured to
+  if(!p.on&&job.pts.some(q=>q.on&&q.on.c&&(q.on.a===id||q.on.b===id)))return null;      // others were measured from a line ending here
   return{P,vars:v,want}}
 /* Turns the line at-to so that it makes deg with the line at-o, keeping its length and the side it is on. Over 180 goes to the other side. */
 function turnLine(job,A,at,to,o,deg){
@@ -695,7 +719,7 @@ function turnLine(job,A,at,to,o,deg){
   return m&&Math.abs(angle(m.P,at,to,o)-deg)<.05?{...m,id:to,ang:{at,a:o,b:to,deg:sg*deg}}:null}
 /* The angles to show at each corner: between neighbouring lines, up to 180 degrees */
 function cornerAngles(job,A){
-  const nb={},add=(a,b)=>(nb[a]=nb[a]||new Set).add(b);const rs=runs(job,A),on=(a,b)=>{add(a,b);add(b,a)};for(const l of job.lines)if(!l.tape&&!offs(job,l))on(l.a,l.b);for(const g of rs)if(!g.pts.some(p=>byId(job.pts,p.id).on.c))on(g.a,g.b);for(const l of drawnLines(job,A))if(offs(job,l)&&!cut(job,l)&&!isGap(l))on(l.a,l.b);      // a bowed wall counts as the straight line between its corners
+  const nb={},add=(a,b)=>(nb[a]=nb[a]||new Set).add(b);const rs=runs(job,A),on=(a,b)=>{add(a,b);add(b,a)};for(const l of job.lines)if(!l.tape&&!offs(job,l))on(l.a,l.b);for(const g of rs)on(g.a,g.b);      // a bowed wall counts as the straight line between its corners
   const out=[];for(const p of job.pts){if(p.on&&p.on.along!=null){if(!p.on.c)continue}else if(p.on){add(p.id,p.on.a);add(p.id,p.on.b)}const ns=[...(nb[p.id]||[])].filter(i=>A.P[i]);if(ns.length<(p.on&&p.on.along==null?3:2))continue;
     const o=A.P[p.id],d=ns.map(i=>({i,t:Math.atan2(A.P[i].y-o.y,A.P[i].x-o.x)})).sort((x,y)=>x.t-y.t),g=d.map((x,k)=>{const y=d[(k+1)%d.length];return{at:p.id,a:x.i,b:y.i,from:x.t,sw:((y.t-x.t)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)}});
     const keep=ns.length===2?[g[0].sw<=g[1].sw?g[0]:g[1]]:g.filter(q=>q.sw<Math.PI-.009);for(const q of keep)out.push({...q,deg:q.sw*180/Math.PI,sure:A.measured(q.at,q.a)&&A.measured(q.at,q.b)&&A.measured(q.a,q.b)})}
@@ -902,7 +926,7 @@ function draw(){
   const ties=A.M.filter(m=>!drawn.has(m.k)),walls=drawnLines(job,A),figs=[],segs=[...walls,...ties].map(l=>({a:X(P[l.a]),b:X(P[l.b])})).filter(z=>z.a&&z.b);for(const z of segs)z.box=segBox(z.a,z.b,3);
   for(const m of ties)ln(X(P[m.a]),X(P[m.b]),1,'#8b989f',[4,4]);
   for(const l of walls){const a=X(P[l.a]),b=X(P[l.b]);if(!a||!b)continue;ln(a,b,l.tape?1.5:4,l.tape?'#8b989f':COLS[l.col][0],l.dash||l.tape?[7,6]:0);
-    const m=job.meas[pk(l.a,l.b)];if(!cut(job,l)&&(step!=='draw'||m||offs(job,l))){const t=(t=>t==='not measured'?'?':inUnit(t))(lineLabel(job,A,l));if(!noFigs||t==='?')figs.push([a,b,t,m||offs(job,l)?'#13202b':'#b83a00'])}}
+    const m=job.meas[pk(l.a,l.b)];if(!offs(job,l)&&(step!=='draw'||m||known2(job,l))){const t=(t=>t==='not measured'?'?':inUnit(t))(lineLabel(job,A,l));if(!noFigs||t==='?')figs.push([a,b,t,m||known2(job,l)?'#13202b':'#b83a00'])}}
   for(const z of degs){cx.beginPath();if(Math.round(z.deg)===90){const c=(t,r)=>[z.o.x+Math.cos(t)*r,z.o.y+Math.sin(t)*r];cx.moveTo(...c(z.from,14));cx.lineTo(...c(z.from+z.sw/2,19.8));cx.lineTo(...c(z.from+z.sw,14))}else cx.arc(z.o.x,z.o.y,17,z.from,z.from+z.sw);cx.strokeStyle=z.sure?'#13202b':'#3d5a80';cx.lineWidth=1.5;cx.stroke();txt(z.s,z.x,z.y,{c:z.sure?'#13202b':'#3d5a80'})}
   for(const f of figs)lab(...f);          // after the lines, so that no line is drawn over a figure
   if(!noFigs)for(const m of ties)lab(X(P[m.a]),X(P[m.b]),inUnit(fmt(m.v,m.how))+(m.how==='est'?' est.':''),'#42505a',-1);
@@ -1044,7 +1068,9 @@ let want=null,typed={};
 /* ---- A nearly straight boundary, measured out from one straight line between its ends. job.run holds the figures until every corner has both:
    {a,b,ids,got:{corner:{along,out}},paused}. Each figure is in the log the moment it is saved, and the run is stored with the job. */
 const runLeft=()=>job.run?job.run.ids.filter(i=>byId(job.pts,i)&&!job.run.got[i]):[];
-function offer(late){if(!job||job.run||off)return null;const r=nearStraight(job,A,late?.3:.12);if(!r)return null;if(late)return r;if(step!=='measure'||want||sel||(job.noLine||[]).includes(r.k))return null;const c=[r.a,...r.ids,r.b];return c.some((x,i)=>i&&job.meas[pk(c[i-1],x)])?null:r}
+const weakAt=new WeakMap,weakly=all=>{let c=weakAt.get(A);if(!c)weakAt.set(A,c={});return all in c?c[all]:c[all]=all==='side'?beside(job,A):weak(job,A,all)};      // worked out once for each shape
+/* What to offer: up front, corners no amount of corner-to-corner readings could place well; late, those the readings taken have left weak */
+function offer(late){if(!job||job.run||off)return null;if(late)return A.dof?weakly(true):weakly(false);if(step!=='measure'||want||sel)return null;const r=weakly('side')||weakly(true);return!r||(job.noLine||[]).includes(r.k)||Object.keys(job.meas).some(k=>k.split('|').some(i=>r.ids.includes(i)))?null:r}
 function useLine(late){const r=offer(late);if(!r)return;if(change(()=>{rebase();job.run={a:r.a,b:r.b,ids:r.ids,got:{}}},'using a straight line').clash)return;if(step!=='measure')go('measure')}
 /* Puts the next thing the run needs on screen */
 function runOn(){
@@ -1053,8 +1079,10 @@ function runOn(){
   if(off&&(!off.conv||!runLeft().includes(off.conv)||off.a!==r.a||off.b!==r.b))off=off.conv?null:off;if(off)return;
   if(!job.meas[pk(r.a,r.b)]){if(!want)want={a:r.a,b:r.b,kind:'base',manual:1};return}
   if(want&&want.kind!=='base')return;want=null;const id=runLeft()[0];if(!id)return;
-  const P=A.P,a=P[r.a],b=P[r.b],q=P[id],s=(b.x-a.x)*(q.y-a.y)-(b.y-a.y)*(q.x-a.x);off={a:r.a,b:r.b,side:s<0?-1:1,stage:'along',along:0,prev:null,n:r.ids.indexOf(id),run:'line',conv:id}}
-const cur=()=>{if(want&&byId(job.pts,want.a)&&byId(job.pts,want.b))return want;return offer()?null:nextMeasure(job,A)};
+  const P=A.P,a=P[r.a],b=P[r.b],q=P[id],s=(b.x-a.x)*(q.y-a.y)-(b.y-a.y)*(q.x-a.x);const al=((q.x-a.x)*(b.x-a.x)+(q.y-a.y)*(b.y-a.y))/((b.x-a.x)**2+(b.y-a.y)**2||1);off={a:r.a,b:r.b,side:s<0?-1:1,back:al<-.01,over:al>1.01,stage:'along',along:0,prev:null,n:r.ids.indexOf(id),run:'line',conv:id}}
+const cur=()=>{if(want&&byId(job.pts,want.a)&&byId(job.pts,want.b))return want;return offer()?null:nextUp()};
+/* The next thing to measure, worked out once for each shape: every key pressed asks for it */
+const nextAt=new WeakMap;function nextUp(){const k=JSON.stringify([job.skip,job.noCheck,job.lines.map(l=>l.id)]),c=nextAt.get(A);if(c&&c.k===k)return c.v&&{...c.v};const v=nextMeasure(job,A);nextAt.set(A,{k,v});return v&&{...v}}
 const offOk=()=>off&&byId(job.pts,off.a)&&byId(job.pts,off.b)&&(!off.prev||byId(job.pts,off.prev));
 const tkey=()=>{if(off)return`off:${off.a}|${off.b}:${off.run}:${off.n}:${off.stage}`;const t=cur();return t?pk(t.a,t.b):null};
 const ent=()=>typed[tkey()]||{b:'',e:false},buf=()=>ent().b,est=()=>ent().e,by=()=>ent().h||how;
@@ -1116,20 +1144,20 @@ function retry(){const z=stuck;if(busy)return;
   if(z&&(z.at!==tkey()||z.v!==val()||z.e!==est()||z.h!==by()||off&&z.side!==off.side))return submit();
   const r=save();if(r.clash)return;const me=job,fin=()=>{stuck=null;if(z)z.next();pend();toast('Saved',1)};if(r.a)return fin();busy=true;r.done.then(ok=>{if(job!==me)return;busy=false;if(ok&&!r.clash)fin();else badge()})}
 function ask(h,m,no,yes,fn){sheet(`<h2>${esc(h)}</h2><p>${esc(m)}</p><div class="row"><button class="pri" data-x>${no}</button><button id="yes">${yes}</button></div>`,()=>{$('yes').onclick=()=>{shut();fn()};$('sheet').querySelector('[data-x]').addEventListener('click',()=>{setEnt('');showVal()})})}
-const offPos=o=>{const P=A.P,a=P[off.a],b=P[off.b],l=D(P,off.a,off.b)||1,v=val()||0,al=off.stage==='along'?v:off.along,ot=o===0?0:(off.stage==='out'?v:0)*off.side,dx=(b.x-a.x)/l,dy=(b.y-a.y)/l,ee=o!==0&&!ot?l*.06*off.side:ot;return{x:a.x+dx*al-dy*ee,y:a.y+dy*al+dx*ee}};
+const offPos=o=>{const P=A.P,a=P[off.a],b=P[off.b],l=D(P,off.a,off.b)||1,v=val()||0,al=off.stage==='along'?off.back?-v:v:off.along,ot=o===0?0:(off.stage==='out'?v:0)*off.side,dx=(b.x-a.x)/l,dy=(b.y-a.y)/l,ee=o!==0&&!ot?l*.06*off.side:ot;return{x:a.x+dx*al-dy*ee,y:a.y+dy*al+dx*ee}};
 /* Offsets: the distance along is logged the moment it is saved, then the distance out completes the point. */
-function offSubmit(sure){const v=val(),e=est(),h=e?'est':by(),at=tkey(),o=off,W=L(o.a)+L(o.b);if(v==null)return toast('Type the reading first');
+function offSubmit(sure){const v0=val(),v=v0&&off.conv&&off.back&&off.stage==='along'?-v0:v0,e=est(),h=e?'est':by(),at=tkey(),o=off,W=L(o.a)+L(o.b);if(v==null)return toast('Type the reading first');
   const hold=(h2,m)=>{const r=logged({k:o.stage==='along'?`Along ${W}, point ${o.n+1}`:`Out from ${W}, point ${o.n+1}`,v,how:h,was:null});r.nu=1;if(save().clash)return;ask(h2,m,'Fix it','Keep '+v.toFixed(3),()=>offSubmit(r.id))};if(sure){const q=byId(job.log,sure);if(q)delete q.nu}
   const l=D(A.P,o.a,o.b),m=job.meas[pk(o.a,o.b)];
-  if(o.stage==='along'){if(!sure&&(m||A.fixed(o.a,o.b))&&v>l+Math.max(TOL,A.spread(o.a,o.b)))return hold('That is past the end of the line',`${L(o.a)} to ${L(o.b)} is only ${l.toFixed(3)} m long. You typed ${v.toFixed(3)} m.`);
-    if(!sure&&o.conv){const pv=job.run.ids.slice(0,job.run.ids.indexOf(o.conv)).filter(i=>job.run.got[i]).pop();if(pv&&v<job.run.got[pv].along)return hold(`${L(o.conv)} is before ${L(pv)}?`,`${L(pv)} is ${job.run.got[pv].along.toFixed(3)} m along, so ${L(o.conv)} should be further. Measure from ${L(o.a)} each time.`)}
+  if(o.stage==='along'){if(!sure&&!(o.over&&v<l*1.3)&&(m||A.fixed(o.a,o.b))&&v>l+Math.max(TOL,A.spread(o.a,o.b)))return hold('That is past the end of the line',`${L(o.a)} to ${L(o.b)} is only ${l.toFixed(3)} m long. You typed ${v.toFixed(3)} m.`);
+    if(!sure&&o.conv){const pv=job.run.ids.slice(0,job.run.ids.indexOf(o.conv)).filter(i=>job.run.got[i]).pop();if(pv&&job.lines.some(q=>pk(q.a,q.b)===pk(pv,o.conv))&&v<job.run.got[pv].along)return hold(`${L(o.conv)} is before ${L(pv)}?`,`${L(pv)} is ${job.run.got[pv].along.toFixed(3)} m along, so ${L(o.conv)} should be further. Measure from ${L(o.a)} each time.`)}
     const id=sure||logged({k:o.conv?`Along ${W} to ${L(o.conv)}`:`Along ${W}, point ${o.n+1}`,v,how:h,was:null}).id;
     return whenSaved(save(),id,()=>{delete typed[at];off={...off,along:v,ah:h,stage:'out',entry:id};pend();redo()})}
-  if(!sure&&(o.conv?v>Math.max(1,l*.35):v>1))return hold(`${v.toFixed(3)} metres out from the line?`,`That is a long way for a bowed wall.${unitNow()==='m'&&!buf().includes('.')&&v<100?` For ${v} mm, type 0${v<10?'.00':'.0'}${v}.`:''}`);
+  if(!sure&&(o.conv?v>Math.max(1,l*.35):v>1))return hold(`${v.toFixed(3)} metres out from the line?`,`That is a long way ${o.conv?'out from the line':'for a bowed wall'}.${unitNow()==='m'&&!buf().includes('.')&&v<100?` For ${v} mm, type 0${v<10?'.00':'.0'}${v}.`:''}`);
   const mix=o.ah==='est'||h==='est'?'est':h;let nx,id;
   if(o.conv){id=logged({k:`${W} out to ${L(o.conv)}`,v:o.along,out:v*o.side,ab:[L(o.a),L(o.b)],how:h,was:null}).id;let end=false;
     const r=change(()=>{rebase();const R=job.run,q=byId(job.pts,o.conv),a=A.P[o.a],b=A.P[o.b],ux=(b.x-a.x)/(l||1),uy=(b.y-a.y)/(l||1),w=v*o.side;q.sx=a.x+ux*o.along-uy*w;q.sy=a.y+uy*o.along+ux*w;R.got[o.conv]={along:o.along,out:w,how:mix,ah:o.ah||h,oh:h,t:Date.now()};if(R.ids.every(i=>R.got[i]||!byId(job.pts,i))){R.ids=R.ids.filter(i=>R.got[i]);fixRun(job);end=true}},`${L(o.conv)}, ${o.along.toFixed(3)} along, ${v.toFixed(3)} out`,true);
-    if(r.failed)return unused(id);return whenSaved(r,id,()=>{delete typed[at];off=null;pend();redo();if(end)fit();toast(end?'All corners on this line are measured':'Saved. Next corner',1)})}
+    if(r.failed)return unused(id);return whenSaved(r,id,()=>{delete typed[at];off=null;pend();redo();if(end)fit();toast(end?'All measured from this line':'Saved. Next corner',1)})}
   id=logged({k:`${W} offset ${letter(job.n)}`,v:o.along,out:v*o.side,ab:[L(o.a),L(o.b)],how:h,was:null}).id;
   const r=change(()=>{const p=addPt({on:{a:o.a,b:o.b,along:o.along,out:v*o.side,how:mix,ah:o.ah||h,oh:h,t:Date.now()}});nx={...o,prev:p.id,stage:'along',along:0,n:o.n+1}},`offset ${o.along.toFixed(3)} along, ${v.toFixed(3)} out`,true);
   if(r.failed){const q=sure&&byId(job.log,sure);if(q)q.nu=1;return unused(id)}whenSaved(r,id,()=>{delete typed[at];off=nx;pend();redo();toast('Saved. Next point along the line',1)})}
@@ -1153,17 +1181,17 @@ function panel(){
     p.innerHTML=`<div class="row" style="margin-bottom:9px"><button data-a="solid" class="${opt.dash?'':'on'}">Solid</button><button data-a="dotted" class="${opt.dash?'on':''}">Dotted</button>${chain?'<button data-a="end">End line</button>':job.lines.length?'<button class="pri" data-a="gomeasure">Measure</button>':''}</div>${eachBtn()}${swatches(opt.col)}`}
   else if(step==='measure'){
     if(!job.lines.length){h.textContent='Draw the boundary first';p.innerHTML='<button class="pri" style="width:100%" data-step="draw">Draw</button>';return}
-    const f0=offer();if(f0){h.textContent='Nearly straight';p.innerHTML=`<p style="margin:0 0 10px">Small bends don’t show in corner-to-corner readings. Run one straight line from <b>${L(f0.a)}</b> to <b>${L(f0.b)}</b>, then measure out to ${f0.ids.length>1?'each corner':L(f0.ids[0])}.</p><div class="row"><button data-a="noline">Corner to corner</button><button class="pri" data-a="useline">Use a straight line</button></div>`;return}
+    const f0=offer();if(f0){h.textContent=f0.beside?'Two lines side by side':'Nearly in line';p.innerHTML=`<p style="margin:0 0 10px">${f0.beside?`${f0.ids.map(L).join(', ')} run beside <b>${L(f0.a)}</b> to <b>${L(f0.b)}</b>. For a true gap, measure along that line, then out to each.`:`Corner-to-corner readings can’t place ${f0.ids.map(L).join(', ')} well here. Run a straight line from <b>${L(f0.a)}</b> to <b>${L(f0.b)}</b> and measure out to ${f0.ids.length>1?'each':'it'}.`}</p><div class="row"><button data-a="noline">Corner to corner</button><button class="pri" data-a="useline">Use a straight line</button></div>`;return}
     const t=cur();
-    if(!t&&!off){const wb=job.run?null:weakBend(job,A),f1=job.run?null:A.dof?offer(true):wb;const cf=conflicts(job,A),z=cf[0];h.textContent=cf.length?'These readings don’t fit together':A.dof?'Shape not fixed':A.dofM?'Fixed using estimates':A.alt?'Two shapes fit these readings':!A.extra?A.loose.length||!A.M.some(m=>m.twice)?'Enough readings, none spare':'Enough readings, each measured twice':A.loose.length?'Enough readings, not all checked':'Enough readings, and they agree';
-      p.innerHTML=`<p class="mu" style="margin-top:0">${cf.length?`${cf.sure?cf.length>1?'One of these is wrong':'Check':'More than one may be wrong. Check'}: ${cf.map(c=>L(c.a)+L(c.b)).join(', ')}. ${L(z.a)} to ${L(z.b)} is the quickest to measure again.`:A.dof?`${A.dof} more reading${A.dof>1?'s':''} needed, or the angles stay as you sketched them. Tap two corners to add one.`:A.alt?`Measure ${L(A.alt[0])} to ${L(A.alt[1])} to settle it. Tap those two corners.`:A.extra&&A.loose.length?`Not checked: ${A.loose.map(m=>L(m.a)+L(m.b)).join(', ')}. To be sure of them, <button class="lnk" data-a="spare">take another reading</button>.`:'Tap any line, or two corners, to add or redo a reading.'}</p>${cf.length?`<div class="row" style="margin-bottom:8px"><button data-a="readings">See them</button><button class="pri" data-a="again">Measure ${L(z.a)} to ${L(z.b)}</button></div>`:''}${job.run?`<div class="row" style="margin-bottom:8px"><button class="pri" data-a="carry">Carry on along ${L(job.run.a)}${L(job.run.b)}</button></div>`:f1?`<div class="row" style="margin-bottom:8px">${wb?`<p class="mu" style="margin:0">Small bends could be ${bendBy(wb)} out, measured this way.</p>`:''}<button class="pri" data-a="lateline">Measure out from a straight line ${L(f1.a)} to ${L(f1.b)}</button></div>`:''}<div class="row"><button data-step="notes">Add notes</button><button class="${job.run||f1?'':'pri'}" data-step="finish">Finish</button></div>`;return}
-    let q,s;if(off){q=off.conv?off.stage==='along'?`Along to ${L(off.conv)}`:`Out to ${L(off.conv)}`:off.stage==='along'?`Along ${L(off.a)}${L(off.b)}`:'Out to the wall';s=off.conv&&off.stage==='along'?`From ${L(off.a)}, along the straight line`:off.stage==='along'?`From ${L(off.a)}, point ${off.n+1}`:`At ${off.along.toFixed(3)} m, on the arrow side`}
-    else{const left=job.lines.filter(l=>!job.meas[pk(l.a,l.b)]&&!job.skip[pk(l.a,l.b)]&&!offs(job,l)).length;q=`${L(t.a)} to ${L(t.b)}`;const m=job.meas[pk(t.a,t.b)];
+    if(!t&&!off){const f1=offer(true),wb=A.dof?null:f1;const cf=conflicts(job,A),z=cf[0];h.textContent=cf.length?'These readings don’t fit together':A.dof?'Shape not fixed':A.dofM?'Fixed using estimates':A.alt?'Two shapes fit these readings':!A.extra?A.loose.length||!A.M.some(m=>m.twice)?'Enough readings, none spare':'Enough readings, each measured twice':A.loose.length?'Enough readings, not all checked':'Enough readings, and they agree';
+      p.innerHTML=`<p class="mu" style="margin-top:0">${cf.length?`${cf.sure?cf.length>1?'One of these is wrong':'Check':'More than one may be wrong. Check'}: ${cf.map(c=>L(c.a)+L(c.b)).join(', ')}. ${L(z.a)} to ${L(z.b)} is the quickest to measure again.`:A.dof?`${A.dof} more reading${A.dof>1?'s':''} needed, or the angles stay as you sketched them. Tap two corners to add one.`:A.alt?`Measure ${L(A.alt[0])} to ${L(A.alt[1])} to settle it. Tap those two corners.`:A.extra&&A.loose.length?`Not checked: ${A.loose.map(m=>L(m.a)+L(m.b)).join(', ')}. To be sure of them, <button class="lnk" data-a="spare">take another reading</button>.`:'Tap any line, or two corners, to add or redo a reading.'}</p>${cf.length?`<div class="row" style="margin-bottom:8px"><button data-a="readings">See them</button><button class="pri" data-a="again">Measure ${L(z.a)} to ${L(z.b)}</button></div>`:''}${job.run?`<div class="row" style="margin-bottom:8px"><button class="pri" data-a="carry">Carry on along ${L(job.run.a)}${L(job.run.b)}</button></div>`:f1?`<div class="row" style="margin-bottom:8px">${wb?`<p class="mu" style="margin:0">${wb.ids.map(L).join(', ')} could be ${byHow(wb)} out of place, measured this way.</p>`:''}<button class="pri" data-a="lateline">Measure out from a straight line ${L(f1.a)} to ${L(f1.b)}</button></div>`:''}<div class="row"><button data-step="notes">Add notes</button><button class="${job.run||f1?'':'pri'}" data-step="finish">Finish</button></div>`;return}
+    let q,s;if(off){q=off.conv?off.stage==='along'?`Along to ${L(off.conv)}`:`Out to ${L(off.conv)}`:off.stage==='along'?`Along ${L(off.a)}${L(off.b)}`:'Out to the wall';s=off.conv&&off.stage==='along'?off.back?`Back from ${L(off.a)}, away from ${L(off.b)}`:`From ${L(off.a)}, towards ${L(off.b)}`:off.stage==='along'?`From ${L(off.a)}, point ${off.n+1}`:`At ${off.along.toFixed(3)} m, on the arrow side`}
+    else{const left=job.lines.filter(l=>!job.meas[pk(l.a,l.b)]&&!job.skip[pk(l.a,l.b)]&&!offs(job,l)&&!known2(job,l)).length;q=`${L(t.a)} to ${L(t.b)}`;const m=job.meas[pk(t.a,t.b)];
       s=m?(t.kind==='again'?'Second reading, to check it. ':'')+`Was ${inUnit(fmt(m.v,m.how))}`:{line:left+(left===1?' line left':' lines left'),along:'Along the line',tie:`Diagonal. ${A.dof} more needed`,again:'',check:'A spare reading, to check the rest',base:'End to end, in a straight line',pick:'Your choice'}[t.kind]}
     h.textContent=off?off.conv?`${runLeft().length} corner${runLeft().length>1?'s':''} left on this line`:'Offsets from a straight line':t.kind==='base'?'Measure the straight line':sel?`${L(sel)} picked. Tap the other end`:t.kind==='tie'||t.kind==='check'?'Measure corner to corner':'Measure the orange line';
     const has=!off&&job.meas[pk(t.a,t.b)],save='<button data-a="save" class="pri save">Save</button>',
       isL=!off&&job.lines.some(l=>pk(l.a,l.b)===pk(t.a,t.b)),top=off?'<button data-a="offdone" class="sm">'+(off.conv?'Stop':'Done')+'</button>':t.manual?`<button data-a="auto" class="sm">${t.back&&!has?'Not now':'Cancel'}</button>`:'<button data-a="skip" class="sm">Can’t reach</button>',
-      mid=off?(off.stage==='out'?'<button data-a="flip" class="sm">Other side</button>':''):isL?'<button data-a="bow" class="sm">Wall bows</button>':has&&t.manual?'<button data-a="rm" class="sm">Remove reading</button>':'';
+      mid=off?(off.stage==='out'?'<button data-a="flip" class="sm">Other side</button>':off.conv?`<button data-a="back" class="sm ${off.back?'on':''}">Before ${L(off.a)}</button>`:''):isL?'<button data-a="bow" class="sm">Wall bows</button>':has&&t.manual?'<button data-a="rm" class="sm">Remove reading</button>':'';
     p.innerHTML=`<div id="ask"><div><b>${q}</b><small>${s}</small></div><div id="val"></div></div><div class="seg"><button data-how="laser" class="${!est()&&by()==='laser'?'on':''}">Laser</button><button data-how="tape" class="${!est()&&by()==='tape'?'on':''}">Tape</button><button data-how="est" class="${est()?'on':''}">Estimate</button></div>
     <div id="keys">${['1','2','3'].map(k=>`<button data-k="${k}">${k}</button>`).join('')}${top}${['4','5','6'].map(k=>`<button data-k="${k}">${k}</button>`).join('')}${mid||save.replace('pri','pri tall')}${['7','8','9'].map(k=>`<button data-k="${k}">${k}</button>`).join('')}${mid?save:''}<button data-k=".">.</button><button data-k="0">0</button><button data-k="del" class="sm">Delete</button></div>`;showVal()}
   else{h.textContent=job.notes.length||job.photos.length?'Drag text to move it, its dot to resize':'Add what the drawing can’t show';p.innerHTML='<div class="row"><button data-a="text">Text box</button><button data-a="pin">Pinned note</button><button data-a="photo">Photo</button></div>'}
@@ -1201,7 +1229,7 @@ const wallOf=p=>p&&p.on&&p.on.along==null&&!p.on.out?job.lines.find(l=>pk(l.a,l.
 function bend(id){const l=wallOf(byId(job.pts,id));if(!l)return;if(onBase(job,l.a,l.b).some(p=>p.on.along!=null))return tell('This wall has offsets',['It already bends at its offset points. To add another, tap the wall, then Wall bows.']);
   const was=job.meas[pk(l.a,l.b)];
   if(change(()=>{rebase();const p=byId(job.pts,id),{a,b}=p.on,f=p.on.f,q=A.P[id],i=job.lines.indexOf(l),old=byId(job.lines,l.id),h=[{...old,a,b:id},{...old,id:uid(),a:id,b}];
-    for(const z of job.pts)if(z!==p&&z.on&&pk(z.on.a,z.on.b)===pk(a,b)){const g=z.on.a===a?z.on.f:1-z.on.f;z.on=g<f?{...z.on,a,b:id,f:g/f}:{...z.on,a:id,b,f:(g-f)/(1-f)}}
+    for(const z of job.pts)if(z!==p&&z.on&&!z.on.c&&pk(z.on.a,z.on.b)===pk(a,b)){const g=z.on.a===a?z.on.f:1-z.on.f;z.on=g<f?{...z.on,a,b:id,f:g/f}:{...z.on,a:id,b,f:(g-f)/(1-f)}}
     delete p.on;p.sx=q.x;p.sy=q.y;job.lines.splice(i,1,...h);job.pts=[...job.pts.filter(z=>!z.on),...job.pts.filter(z=>z.on)];chain=null;joined=null},'corner '+L(id)+' in the wall').clash)return;
   toast(was?`${L(id)} is a corner now. The whole-wall reading is kept as a diagonal`:`${L(id)} is a corner now. Drag it to bend the wall`)}
 /* Takes a corner off the wall it joined, leaving it where it is */
@@ -1210,7 +1238,8 @@ function offWall(id){change(()=>{rebase();const p=byId(job.pts,id),q=A.P[id];del
 const nbs=id=>{const l=job.lines.filter(l=>l.tape!=='gap'&&!offs(job,l)&&(l.a===id||l.b===id));return(byId(job.pts,id).on?l:l.slice(1)).map(l=>[id,l.a===id?l.b:l.a])};
 function ptSheet(p){const w=p.on&&p.on.along==null;sheet(`<h2>Corner ${p.l}</h2>${w?`<p>On the wall ${L(p.on.a)} to ${L(p.on.b)}</p><div class="row"><button id="bend">Bend the wall here</button>${job.lines.some(l=>l.a===p.id||l.b===p.id)?'<button id="ow">Take it off the wall</button>':''}</div>`:''}${p.on&&p.on.along!=null?`<div class="kv"><span>${inUnit(p.on.along.toFixed(3))} along ${L(p.on.a)}${L(p.on.b)}<small>${inUnit(Math.abs(p.on.out).toFixed(3))} out from the straight line</small></span><button id="rem">Measure again</button></div>`:angRows(nbs(p.id))}<div class="row"><button class="pri" id="from">Draw from here</button><button id="pn">Add note</button></div><div class="row"><button class="bad" id="del">Delete corner</button><button data-x>Close</button></div>`,()=>{
   if(w){$('bend').onclick=()=>{shut();bend(p.id)};if($('ow'))$('ow').onclick=()=>{shut();offWall(p.id)}}if($('rem'))$('rem').onclick=()=>{shut();if(job.run)return toast('Finish the straight line first');if(change(()=>{job.run={a:p.on.a,b:p.on.b,ids:[p.id],got:{}}},'measuring '+p.l+' again').clash)return;go('measure')};angBtns(()=>ptSheet(byId(job.pts,p.id)));$('from').onclick=()=>{shut();chain=p.id;redo()};$('pn').onclick=()=>noteSheet(null,'pin',{p:p.id});
-  $('del').onclick=()=>{shut();const r=change(()=>{rebase();const gone=new Set([p.id]);let n=0;while(n!==gone.size){n=gone.size;for(const q of job.pts)if(q.on&&(gone.has(q.on.a)||gone.has(q.on.b)))gone.add(q.id)}
+  $('del').onclick=()=>{shut();const r=change(()=>{rebase();for(const q of job.pts)if(q.on&&q.on.c&&(q.on.a===p.id||q.on.b===p.id)){const z=A.P[q.id];q.sx=z.x;q.sy=z.y;delete q.on}      // measured from a line that ended here: they stay where they are, as corners to measure again
+    const gone=new Set([p.id]);let n=0;while(n!==gone.size){n=gone.size;for(const q of job.pts)if(q.on&&(gone.has(q.on.a)||gone.has(q.on.b)))gone.add(q.id)}
     const out=q=>gone.has(q.a)||gone.has(q.b),mk=Object.keys(job.meas).filter(k=>k.split('|').some(i=>gone.has(i))),dl=job.lines.filter(out),at={};
     for(const n of[...job.notes,...job.photos])if(n.at&&(gone.has(n.at.p)||dl.some(l=>l.id===n.at.l))){at[n.id]=n.at;n.at=null}
     toBin('corner '+p.l,{pts:job.pts.filter(q=>gone.has(q.id)),lines:dl,meas:Object.fromEntries(mk.map(k=>[k,job.meas[k]])),at});
@@ -1246,14 +1275,15 @@ let sh=null,planOpen=false,big=false;
 $('page').addEventListener('click',e=>{const v=e.target.closest('#pv');if(!v)return;const q=v.getBoundingClientRect(),fx=(e.clientX-q.left)/q.width,fy=(e.clientY-q.top)/q.height;big=!big;v.className=big?'big':'';$('pvh').textContent=`Tap the plan to ${big?'see all of it':'enlarge it'}.`;if(big){v.scrollLeft=fx*v.scrollWidth-v.clientWidth/2;v.scrollTop=fy*v.scrollHeight-v.clientHeight/2}});
 function finish(){
   const o=job.exp,pg=$('page'),sc=pg.scrollTop;if(!job.lines.length){pg.innerHTML='<h1>Nothing to export yet</h1><p>Draw the boundary, then come back here.</p>';return}
-  const li=(ok,t,b='')=>`<li>${ok?tick:bang}<span>${t}</span>${b}</li>`,nm=m=>L(m.a)+' to '+L(m.b),bk=backed(job),cf=conflicts(job,A),ms='<button data-a="spare">Measure</button>',miss=drawnLines(job,A).filter(l=>!l.tape&&lineLabel(job,A,l)==='not measured'),ends=nearMiss(job,A),north=northNow(job,A),ests=A.M.filter(m=>m.how==='est'),C=[];
+  const li=(ok,t,b='')=>`<li>${ok?tick:bang}<span>${t}</span>${b}</li>`,nm=m=>L(m.a)+' to '+L(m.b),bk=backed(job),cf=conflicts(job,A),ms='<button data-a="spare">Measure</button>',miss=drawnLines(job,A).filter(l=>!l.tape&&lineLabel(job,A,l)==='not measured'),ends=nearMiss(job,A),north=northNow(job,A),offP=job.pts.filter(p=>p.on&&p.on.along!=null),ests=A.M.filter(m=>m.how==='est'),C=[];
   if(A.dof)C.push(li(0,`Shape not fixed. ${A.dof} more reading${A.dof>1?'s':''} needed, or the plan says its angles are as sketched`,ms));
   else if(A.dofM)C.push(li(0,'Shape fixed using estimates: '+ests.map(nm).join(', '),ms));else C.push(li(A.M.length,'Enough readings to fix the shape'));
   if(miss.length)C.push(li(0,'Not measured: '+miss.map(nm).join(', ')));
   if(cf.length)C.push(li(0,`These readings don’t fit together: ${cf.map(m=>nm(m)).join(', ')}.${cf.length>1&&cf.sure?' One of them is wrong, and the figures can’t show which.':''} Quickest to check: ${nm(cf[0])}`,'<button data-a="readings">Check these</button>'));
   else if(!A.dof&&!A.extra)C.push(A.loose.length||!A.M.some(m=>m.twice)?li(0,'No spare reading, so a slip would not show',ms):li(1,'Every reading was measured twice, and matched'));
   else if(!A.dof&&A.loose.length)C.push(li(0,`Not checked by the spare reading: ${A.loose.map(nm).join(', ')}. A slip there may not show`,ms));
-  else if(!A.dof){const w=Math.max(0,...A.M.filter(m=>m.how!=='est'&&!m.twice&&m.lim<9).map(m=>m.lim));C.push(li(1,'The readings agree with each other'+(w?`. A slip of more than ${Math.ceil(w*100-.2)*10} mm would have shown`:'')))}
+  else if(!A.dof){const w=Math.max(0,...A.M.filter(m=>m.how!=='est'&&!m.twice&&m.lim<9).map(m=>m.lim));C.push(li(1,(offP.length?'The corner-to-corner readings agree':'The readings agree with each other')+(w?`. A slip of more than ${Math.ceil(w*100-.2)*10} mm would have shown`:'')))}
+  if(offP.length)C.push(li(0,`Nothing checks the distances out to ${offP.map(p=>p.l).join(', ')}. If one matters, measure it again: tap that corner in Draw`));
   for(const m of A.over)if(Math.abs(m.e)>.1)C.push(li(0,`${nm(m)}: you estimated ${fmt(m.v,m.how)}, your readings make it ${(m.v+m.e).toFixed(3)}. The plan uses the readings`));
   if(A.alt)C.push(li(0,`Two different shapes fit these readings. Measure ${L(A.alt[0])} to ${L(A.alt[1])} to settle it`,`<button data-pair="${A.alt.join('|')}">Measure</button>`));
   if(A.near&&!A.alt)C.push(li(0,'Another shape also fits these readings. One more reading should settle it',ms));
@@ -1267,7 +1297,7 @@ function finish(){
   for(const l of gaps(job,A))C.push(li(0,`${nm(l)}: no wall drawn, so the plan has a gap there. If there is a wall, tap that line and untick “Don’t print this line”`));
   const quiet=job.lines.filter(l=>l.tape===true&&!offs(job,l)&&!runs(job,A).some(g=>g.k===pk(l.a,l.b)));if(quiet.length)C.push(li(0,'Set not to print, so not on the plan: '+quiet.map(nm).join(', ')));
   for(const[e,h]of ends)C.push(li(0,`${L(e)} stops just short of ${typeof h==='string'?L(h):'line '+nm(h)}. Join them if they should meet`,'<button data-step="draw">Draw</button>'));
-  const wb=job.run||cf.length?null:weakBend(job,A);if(wb)C.push(li(0,`Bends between ${L(wb.a)} and ${L(wb.b)} could be ${bendBy(wb)} out. Corner-to-corner readings don’t show small bends well`,'<button data-a="lateline">Measure out</button>'));
+  const wk=job.run||cf.length?null:weakly(false);if(wk)C.push(li(0,`${wk.ids.map(L).join(', ')} could be ${byHow(wk)} out of place. Nearly in line, so corner-to-corner readings don’t fix them well`,'<button data-a="lateline">Measure out</button>'));
   if(job.run)C.push(li(0,`Straight line ${L(job.run.a)} to ${L(job.run.b)} not finished: ${runLeft().map(L).join(', ')||'its length'} still to measure`,'<button data-a="carry">Carry on</button>'));
   if(north&&north.off>3)C.push(li(0,'The drawing has changed shape since you set north. Check the arrow','<button data-a="details">Check</button>'));
   const blank=[['addr','address'],['who','surveyed by'],['face','measured to']].filter(([k])=>!job[k]).map(q=>q[1]);if(blank.length)C.push(li(0,'Blank on the plan: '+blank.join(', '),'<button data-a="details">Fill in</button>'));
@@ -1316,7 +1346,7 @@ async function open(j,s){
   const p=parse(LS.get('bs:pend:'+j.id))?.v,use=p=>{typed=p.d||{};known=new Set(Object.keys(typed));want=p.want||null;off=p.off||null;if(!offOk())off=null;
     if(!want&&!off){const k=Object.keys(typed).find(k=>{const[a,b]=k.split('|');return typed[k].b&&k!==tkey()&&byId(job.pts,a)&&byId(job.pts,b)});if(k){const[a,b]=k.split('|');toast(`${typed[k].b} is half typed for ${L(a)} to ${L(b)}. Tap that line to finish it`)}}};   // kept, but this isn't the line on screen
   if(p)use(p);
-  badge();panel();requestAnimationFrame(fit);prefs();loadShots();try{navigator.wakeLock?.request('screen').catch(()=>{})}catch(e){}
+  if(step==='measure')runOn();badge();panel();requestAnimationFrame(fit);prefs();loadShots();try{navigator.wakeLock?.request('screen').catch(()=>{})}catch(e){}
   const n=pendT,q=await get2('bs:pend:'+j.id);if(job===j&&n===pendT&&q&&JSON.stringify(q)!==JSON.stringify(p||null)){use(q);redo()}      // the copy in the other store was newer
   const nt=await get2(draftKeyOf(j));if(job===j&&nt&&nt.text&&$('veil').hidden){go('notes');const o=nt.n&&byId(job.notes,nt.n);noteSheet(o||null,nt.kind,nt.at,nt);toast('Your unfinished note')}
   if(differ[j.id]){const un=differ[j.id];delete differ[j.id];save();if(un.length)tell('Some readings are only in the log',['The two stored copies of this job were different, so the newer one is showing. These readings were only in the other: '+un.map(r=>r.k+', '+r.v.toFixed(3)).join('; ')+'.','They are in the log. Type them again if they are missing from the drawing.'])}
@@ -1376,7 +1406,7 @@ const act={useline(){useLine()},lateline(){useLine(true)},noline(){const r=offer
   solid(){opt.dash=false;panel()},dotted(){opt.dash=true;panel()},end(){chain=fresh=null;redo()},gomeasure(){go('measure')},offwall(){const i=joined,f=fresh;joined=null;if(byId(job.pts,i)?.on)offWall(i);else redo();if(each&&f)askNow(f.a,f.b)},onwall(){const f=fresh;joined=null;redo();if(each&&f)askNow(f.a,f.b)},
   again(){const m=conflicts(job,A)[0];if(m)pick({a:m.a,b:m.b})},spare(){const t=nextMeasure(job,A,true);go('measure');if(t)pick(t);else toast('No other line or diagonal left to measure')},save:submit,retry,okone(){oneCopyOk=true;badge()},update:useUpdate,
   skip(){const t=cur();if(!t)return;const ck=t.kind==='check',more=()=>nextMeasure(job,A),r=change(()=>{job.skip[pk(t.a,t.b)]=ck?2:1;if(ck&&Object.values(job.skip).filter(v=>v===2).length>2)job.noCheck=true},`skipping ${L(t.a)} to ${L(t.b)}`);if(r.clash)return;want=null;pend();redo();fit();toast(ck?more()?'Skipped. Try this one instead':'No spare reading. Finish will say so':'Skipped. To go back to it, tap that line')},
-  auto(){const bk=want?.back;delete typed[tkey()];if(want?.kind==='base'&&job.run){job.run.paused=true;save()}want=null;pend();if(bk)resume(bk,1);redo()},each(){each=!each;prefs();panel();toast(each?'Each new line will ask for its length':'Draw as many as you like, then measure')},rm(){if(!rmMeas(want.a,want.b))return;want=null;pend();redo();toast('Removed. It stays in the log')},flip(){off.side*=-1;pend();redo()},
+  auto(){const bk=want?.back;delete typed[tkey()];if(want?.kind==='base'&&job.run){job.run.paused=true;save()}want=null;pend();if(bk)resume(bk,1);redo()},each(){each=!each;prefs();panel();toast(each?'Each new line will ask for its length':'Draw as many as you like, then measure')},rm(){if(!rmMeas(want.a,want.b))return;want=null;pend();redo();toast('Removed. It stays in the log')},back(){off.back=!off.back;pend();redo()},flip(){off.side*=-1;pend();redo()},
   offdone(){if(buf())return toast(`Save or delete ${buf()} first`);if(off.conv&&job.run)job.run.paused=true;const a=off.stage==='out'&&off.along,le=a&&off.entry&&byId(job.log,off.entry);off=null;if(want&&job.meas[pk(want.a,want.b)]&&!typed[pk(want.a,want.b)])want=null;if(le){le.nu=1;save()}pend();redo();fit();if(a)toast(a.toFixed(3)+' along was not finished. It is in the log, marked not used')},
   text(){noteSheet(null,'text')},pin(){toastEl.hidden=true;mode=at=>noteSheet(null,'pin',at);mode.whole=()=>noteSheet(null,'job');panel()},photo(){photoAt=null;$('cam').click()},whole(){const f=mode.whole;mode=null;panel();f()},nomode(){mode=null;panel()},
   readings,details:jobSheet,backup,turn(){change(()=>{job.exp.turn=(job.exp.turn+1)%4})},level(){change(()=>{job.exp.level=!job.exp.level})},
